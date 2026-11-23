@@ -874,6 +874,7 @@ func (r *Runner) run(ctx context.Context, userID, sessionID string, msg *genai.C
 		invocationCtx = ic
 		ctx := agent.NewContext(ic)
 		ctx, _, err = r.appendMessageToSession(ctx, storedSession, msg, cfg.SaveInputBlobsAsArtifacts, r.pluginManager, options.stateDelta)
+		yield = r.observeRunErrors(ctx, yield)
 		if err != nil {
 			yield(nil, err)
 			return
@@ -1002,6 +1003,18 @@ func (r *Runner) runBeforeRunCallback(ctx agent.InvocationContext) (*session.Eve
 // Only a model makes function calls, so storing one would put a call no model
 // produced into the history.
 var errUserFunctionCall = errors.New("user message cannot contain function calls")
+
+
+// observeRunErrors notifies plugins before yielding each error to the caller.
+// It preserves the runner's existing iteration and AfterRunCallback lifecycle.
+func (r *Runner) observeRunErrors(ctx agent.InvocationContext, yield func(*session.Event, error) bool) func(*session.Event, error) bool {
+	return func(event *session.Event, err error) bool {
+		if err != nil {
+			r.pluginManager.RunOnRunErrorCallback(ctx, err)
+		}
+		return yield(event, err)
+	}
+}
 
 type liveAgent interface {
 	RunLive(ctx agent.InvocationContext) (agent.LiveSession, iter.Seq2[*session.Event, error], error)
@@ -1158,6 +1171,12 @@ func (r *Runner) RunLive(ctx context.Context, userID, sessionID string, cfg agen
 		UserContent: nil,
 	})
 
+	defer func() {
+		if err != nil {
+			r.pluginManager.RunOnRunErrorCallback(iCtx, err)
+		}
+	}()
+
 	if r.pluginManager != nil {
 		// The reply goes through OnEvent and the run through AfterRun, as on
 		// Run. adk-python runs a live agent through the same
@@ -1184,6 +1203,7 @@ func (r *Runner) RunLive(ctx context.Context, userID, sessionID string, cfg agen
 	wrappedIter := telemetry.WrapInvocationIter(span, func(yield func(*session.Event, error) bool) {
 		// Close can precede iteration; keep the span open through the
 		// remaining events and AfterRunCallback.
+		yield = r.observeRunErrors(iCtx, yield)
 		if r.pluginManager != nil {
 			defer r.pluginManager.RunAfterRunCallback(iCtx)
 		}

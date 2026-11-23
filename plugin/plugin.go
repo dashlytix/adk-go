@@ -37,8 +37,9 @@ type Config struct {
 
 	OnEventCallback OnEventCallback
 
-	BeforeRunCallback BeforeRunCallback
-	AfterRunCallback  AfterRunCallback
+	BeforeRunCallback  BeforeRunCallback
+	AfterRunCallback   AfterRunCallback
+	OnRunErrorCallback OnRunErrorCallback
 
 	BeforeAgentCallback  agent.BeforeAgentCallback
 	AfterAgentCallback   agent.AfterAgentCallback
@@ -63,6 +64,7 @@ func New(cfg Config) (*Plugin, error) {
 		onEventCallback:       cfg.OnEventCallback,
 		beforeRunCallback:     cfg.BeforeRunCallback,
 		afterRunCallback:      cfg.AfterRunCallback,
+		onRunErrorCallback:    cfg.OnRunErrorCallback,
 		beforeAgentCallback:   cfg.BeforeAgentCallback,
 		afterAgentCallback:    cfg.AfterAgentCallback,
 		onAgentErrorCallback:  cfg.OnAgentErrorCallback,
@@ -93,8 +95,9 @@ type Plugin struct {
 	onUserMessageCallback OnUserMessageCallback
 	onEventCallback       OnEventCallback
 
-	beforeRunCallback BeforeRunCallback
-	afterRunCallback  AfterRunCallback
+	beforeRunCallback  BeforeRunCallback
+	afterRunCallback   AfterRunCallback
+	onRunErrorCallback OnRunErrorCallback
 
 	beforeAgentCallback agent.BeforeAgentCallback
 	afterAgentCallback  agent.AfterAgentCallback
@@ -142,6 +145,11 @@ func (p *Plugin) BeforeRunCallback() BeforeRunCallback {
 // AfterRunCallback returns the plugin's AfterRunCallback.
 func (p *Plugin) AfterRunCallback() AfterRunCallback {
 	return p.afterRunCallback
+}
+
+// OnRunErrorCallback returns the plugin's OnRunErrorCallback.
+func (p *Plugin) OnRunErrorCallback() OnRunErrorCallback {
+	return p.onRunErrorCallback
 }
 
 // BeforeAgentCallback returns the plugin's BeforeAgentCallback.
@@ -233,6 +241,26 @@ type AfterRunCallback func(agent.InvocationContext)
 // dedupe with errors.Is because ancestors wrap the child's error. RunLive
 // bypasses the non-live run loop, so it does not invoke this callback.
 type OnAgentErrorCallback func(ctx agent.Context, a agent.Agent, err error)
+
+// OnRunErrorCallback is invoked before Runner.Run or Runner.RunLive exposes an
+// error through its event iterator, or RunLive returns a setup error, once an
+// invocation context exists. It receives the same error as the caller and cannot
+// replace or suppress it. A panic in a callback is recovered; remaining plugins
+// are still notified in registration order and the original error reaches the caller.
+//
+// A run can yield multiple errors if the caller continues reading; each triggers
+// this callback. When AfterRunCallback runs, it follows these notifications.
+// AfterRunCallback does not run if processing or persisting the initial user
+// message fails (including OnUserMessageCallback), or if RunLive setup fails.
+// Plugins must not rely on it to clean up state on those paths.
+//
+// Errors handled within an agent, errors from LiveSession.Send or Close, and
+// failures before context creation (such as session lookup errors) are excluded.
+// Stopping iteration alone is not an error. Deferred cleanup errors that are not
+// exposed to the caller are also excluded.
+//
+// Like other plugin callbacks, it may run concurrently for different invocations.
+type OnRunErrorCallback func(agent.InvocationContext, error)
 
 // OnEventCallback is invoked for each event, and may return a replacement event.
 // The replacement is what the caller receives and, for non-partial events, what
